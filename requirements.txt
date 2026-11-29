@@ -1,0 +1,6 @@
+requests>=2.32.0
+python-dotenv>=1.0.0
+pandas>=2.2.0
+scikit-learn>=1.4.0
+numpy>=1.26.0
+requests-cache>=1.11.0  # opcional, para cacheo y plan ilimitado
