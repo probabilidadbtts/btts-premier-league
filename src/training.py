@@ -1,127 +1,95 @@
-"""
-Módulo de entrenamiento/backtesting.
-- Usa temporadas pasadas (2022, 2023, 2024, 2025)
-- Obtiene IDs automáticamente
-- Entrena una regresión lineal sobre los features de TheStatsAPI
-- Genera config/btts_config.json con pesos óptimos y umbral recomendado
-"""
+"""Train a small regression model from historical Premier League team stats."""
+from __future__ import annotations
+
 import json
-import os
-import numpy as np
+import logging
+from datetime import datetime, timezone
+from typing import Any
+
 import pandas as pd
 from sklearn.linear_model import LinearRegression
-from sklearn.metrics import r2_score, mean_absolute_error
+from sklearn.metrics import mean_absolute_error, r2_score
+
+from src.config import CONFIG_PATH, TRAINING_SEASON_IDS
 from src.fetch_the_stats import get_premier_league_team_ids, get_team_season_stats
-from src.config import BASE_URL, HEADERS, RATE_LIMIT_SLEEP
 
-# IDs automáticos
-try:
-    TEAMS_MAP = get_premier_league_team_ids()
-except Exception as e:
-    print(f"⚠️ Error getting teams: {e}")
-    TEAMS_MAP = {}
+logger = logging.getLogger(__name__)
+FEATURES = ("xG", "xGA", "shots", "shots_on_target")
 
-SEASONS = [2022, 2023, 2024, 2025]
 
-def extraer_caracteristicas(stats: dict) -> dict:
-    return {
-        "xG": stats.get("xG", 0.0),
-        "xGA": stats.get("xGA", 0.0),
-        "shots": stats.get("shots", 0),
-        "shots_on_target": stats.get("shots_on_target", 0),
-        "btts_percentage": stats.get("btts_percentage", 50),  # label real
-        "home_btts": stats.get("home", {}).get("btts_percentage", 50) / 100,
-        "away_btts": stats.get("away", {}).get("btts_percentage", 50) / 100,
-    }
-
-def cargar_datos() -> pd.DataFrame:
-    registros = []
-    for season in SEASONS:
-        print(f"📊 Cargando temporada {season}...")
-        for name, tid in TEAMS_MAP.items():
-            try:
-                stats = get_team_season_stats(tid, season=season, use_cache=True)
-                f = extraer_caracteristicas(stats)
-                f["season"] = season
-                f["team"] = name
-                registros.append(f)
-            except Exception as e:
-                print(f"⚠️ Error {name} {season}: {e}")
-                continue
-    df = pd.DataFrame(registros)
-    df["btts_yes_label"] = (df["btts_percentage"] > 50).astype(int)
-    return df
-
-def entrenar(df: pd.DataFrame) -> dict:
-    X = df[["xG", "xGA", "shots", "shots_on_target", "home_btts", "away_btts"]].fillna(0)
-    y = df["btts_percentage"]
-    modelo = LinearRegression()
-    modelo.fit(X, y)
-    y_pred = modelo.predict(X)
-    r2 = r2_score(y, y_pred)
-    mae = mean_absolute_error(y, y_pred)
-    pesos = {
-        "xG": round(float(modelo.coef_[0]), 4),
-        "xGA": round(float(modelo.coef_[1]), 4),
-        "shots": round(float(modelo.coef_[2]), 4),
-        "shots_on_target": round(float(modelo.coef_[3]), 4),
-        "home_btts": round(float(modelo.coef_[4]), 4),
-        "away_btts": round(float(modelo.coef_[5]), 4),
-        "intercept": round(float(modelo.intercept_), 4),
-        "r2": round(r2, 4),
-        "mae": round(mae, 2),
-    }
-    print(f"\n✅ Modelo entrenado | R²={r2:.4f} | MAE={mae:.2f}")
-    print(f"   Pesos: {pesos}")
-    return pesos
-
-def backtest_umbral(pesos: dict, umbral_base: float = 6.5) -> dict:
-    # Evaluación simple sobre la temporada 2024
-    aciertos = 0
-    total = 0
-    for name, tid in TEAMS_MAP.items():
+def extraer_caracteristicas(stats: dict[str, Any]) -> dict[str, float]:
+    """Select numeric predictors and the observed season BTTS rate as target."""
+    row: dict[str, float] = {}
+    for key in FEATURES:
         try:
-            stats = get_team_season_stats(tid, season=2024, use_cache=True)
-            # Aplicar pesos simplificado
-            score = (
-                min(stats["xG"] / 3.5, 1) * pesos["xG"] +
-                min(stats["xGA"] / 3.0, 1) * pesos["xGA"] +
-                pesos["home_btts"] + pesos["away_btts"]  # simplificado
-            ) / sum(pesos.values()) * 10
-            total += 1
-            # placeholder de acierto
-        except: pass
-    return {"aciertos": aciertos, "total": total, "precision": round(aciertos/total, 2) if total else 0}
+            row[key] = float(stats.get(key, 0) or 0)
+        except (TypeError, ValueError):
+            row[key] = 0.0
+    try:
+        row["btts_percentage"] = min(max(float(stats.get("btts_percentage", 50)), 0.0), 100.0)
+    except (TypeError, ValueError):
+        row["btts_percentage"] = 50.0
+    return row
 
-def run_training():
-    print("=" * 60)
-    print("🚀 INICIANDO ENTRENAMIENTO BTTS_Yes (Temporadas 2022-2025)")
-    print("=" * 60)
-    
-    df = cargar_datos()
-    print(f"📈 Dataset: {len(df)} registros ({df['season'].nunique()} temporadas)")
-    
-    if len(df) > 10:
-        pesos = entrenar(df)
-        
-        # Guardar config
-        os.makedirs("config", exist_ok=True)
-        config = {
-            "weights": pesos,
-            "umbral_base": 6.5,
-            "features_usadas": list(pesos.keys()),
-            "fecha": pd.Timestamp.now().isoformat(),
-            "seasons": SEASONS,
-        }
-        with open("config/btts_config.json", "w", encoding="utf-8") as f:
-            json.dump(config, f, indent=2, ensure_ascii=False)
-        print(f"💾 Config guardada en config/btts_config.json")
-    else:
-        print("❌ Pocos datos para entrenar. Revisa el cache o la API.")
 
-    print("=" * 60)
-    print("✅ Entrenamiento finalizado")
+def cargar_datos(season_ids=TRAINING_SEASON_IDS) -> pd.DataFrame:
+    teams = get_premier_league_team_ids()
+    records: list[dict[str, Any]] = []
+    for season_id in season_ids:
+        logger.info("Loading season %s", season_id)
+        for name, team_id in teams.items():
+            try:
+                record = extraer_caracteristicas(get_team_season_stats(team_id, season_id, use_cache=True))
+                record.update({"season_id": season_id, "team": name})
+                records.append(record)
+            except Exception:
+                logger.exception("Could not load %s for %s", name, season_id)
+    return pd.DataFrame.from_records(records)
+
+
+def entrenar(df: pd.DataFrame) -> dict[str, float]:
+    missing = set((*FEATURES, "btts_percentage")) - set(df.columns)
+    if missing:
+        raise ValueError(f"Training data is missing columns: {', '.join(sorted(missing))}")
+    clean = df.loc[:, [*FEATURES, "btts_percentage"]].apply(pd.to_numeric, errors="coerce").dropna()
+    if len(clean) < 8:
+        raise ValueError(f"Not enough valid training rows: {len(clean)} (need at least 8)")
+    if clean["btts_percentage"].nunique() < 2:
+        raise ValueError("Training target must contain at least two distinct values")
+
+    model = LinearRegression()
+    model.fit(clean.loc[:, FEATURES], clean["btts_percentage"])
+    predictions = model.predict(clean.loc[:, FEATURES])
+    return {
+        **{feature: round(float(coef), 6) for feature, coef in zip(FEATURES, model.coef_)},
+        "intercept": round(float(model.intercept_), 6),
+        "r2": round(float(r2_score(clean["btts_percentage"], predictions)), 4),
+        "mae": round(float(mean_absolute_error(clean["btts_percentage"], predictions)), 2),
+    }
+
+
+def run_training(season_ids=TRAINING_SEASON_IDS, config_path=CONFIG_PATH) -> dict[str, Any]:
+    df = cargar_datos(season_ids)
+    if df.empty:
+        raise RuntimeError("Training dataset is empty; check API credentials, season IDs and API availability")
+    weights = entrenar(df)
+    config = {
+        "weights": weights,
+        "threshold_percentage": 50.0,
+        "features_used": list(FEATURES),
+        "trained_at": datetime.now(timezone.utc).isoformat(),
+        "season_ids": list(season_ids),
+        "training_rows": int(len(df)),
+        "note": "Historical team-season estimate; not a fixture-level match probability.",
+    }
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = config_path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(config_path)
+    logger.info("Saved model config to %s (R²=%s, MAE=%s)", config_path, weights["r2"], weights["mae"])
+    return config
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     run_training()

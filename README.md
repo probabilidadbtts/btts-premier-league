@@ -1,17 +1,24 @@
-# BTTS Prediction — Premier League (Escala 1000 req/min)
+# BTTS Prediction — Premier League
 
-## 🚀 Características
-- **IDs de equipos 100% automáticos**: No más diccionarios duros. El script consulta TheStatsAPI al inicio y obtiene la lista actual.
-- **Cacheo en disco**: Aprovecha tu plan "ilimitado por mes". Las respuestas de la API se guardan en `.cache/` y se reutilizan en runs siguientes.
-- **Rate-limit seguro**: Código dorme `0.07s` por request (~14 req/seg = 840/min). Fácil de ajustar si tu plan es exactamente 1000/min.
-- **Entrenamiento con temporadas pasadas**: `python src/training.py` usa 2022-2025 para calibrar pesos y umbral.
-- **Predicción diaria**: `python src/predictor.py` genera reporte `data/btts_prediccion_YYYYMMDD_HHMMSS.json`.
+Automated team-season BTTS estimates using TheStatsAPI. The report is a team-season estimate, **not** a probability for a specific upcoming fixture.
 
-## 🛠️ Flujo de trabajo
+## Provider identifiers
 
-1. **Primera vez**:
-   ```bash
-   cp .env.example .env
-   # Insertar THESTATS_API_KEY
-   python src/training.py   # Entrena y genera config/btts_config.json
-   python src/predictor.py  # Primera predicción (usará config entrenada)
+The API uses string IDs rather than calendar years. Defaults are the Premier League competition `comp_3039` and current season `sn_8406098` (26/27). Historical training seasons default to `sn_6125938` (25/26), `sn_3057848` (24/25), `sn_606923` (23/24), and `sn_654318` (22/23). Override these with `THESTATS_COMPETITION_ID`, `THESTATS_SEASON_ID`, and comma-separated `THESTATS_TRAINING_SEASONS`.
+
+## Setup and run
+
+1. Set `THESTATS_API_KEY` in your environment or GitHub Actions secret.
+2. Install dependencies: `python -m pip install -r requirements.txt`.
+3. Train from historical seasons: `python -m src.training`.
+4. Generate a report: `python -m src.predictor`.
+
+Running as a module ensures imports work consistently from the repository root and in GitHub Actions. Output is written to `data/`; API response cache is stored in `.cache/`.
+
+## Configuration
+
+- `RATE_LIMIT_SLEEP` controls the pause between API calls (default `0.07`).
+- `THESTATS_REQUEST_TIMEOUT` and `THESTATS_MAX_RETRIES` configure request resilience.
+- `BTTS_CACHE_DIR`, `BTTS_OUTPUT_DIR`, and `BTTS_CONFIG_PATH` can relocate generated files.
+
+Run local checks with `python -m compileall -q src tests` and `python -m unittest discover -s tests -v`.
